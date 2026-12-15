@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "orbit402-stellar-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "kv_namespaces": [
+    {
+      "binding": "ORBIT402_KV",
+      "id": "0acbfaaec03a4660b61b8c492884fb74"
+    }
+  ],
+  "vars": {
+    "SERVICE_NAME": "Orbit402 Stellar x402 Gateway & MCP",
+    "MERCHANT_ADDRESS": "GCBV7BJ5IP73OKKECKAIGXORS4QYCJJGHF5Z5SR3OVY2MWC3JIHNMQ63",
+    "HORIZON_URL": "https://horizon-testnet.stellar.org",
+    "SOROBAN_RPC_URL": "https://soroban-testnet.stellar.org",
+    "FRIENDBOT_URL": "https://friendbot.stellar.org",
+    "STELLAR_NETWORK_PASSPHRASE": "Test SDF Network ; September 2015",
+    "CAIP2_NETWORK": "stellar:testnet",
+    "CHALLENGE_TTL_SECONDS": "300",
+    "PUBLIC_BASE_URL": "https://orbit402-stellar-mcp.uulltcy.workers.dev"
+  }
+}
