@@ -1,0 +1,10 @@
+/target/
+**/test_snapshots/
+**/*.rs.bk
+*.wasm
+!*.example.wasm
+.stellar/
+*.secret
+*.key
+.env
+.env.*

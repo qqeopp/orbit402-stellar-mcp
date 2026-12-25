@@ -4,8 +4,13 @@ import type {
   X402ChallengeEnvelope,
   X402PaymentPayload,
   X402PaymentRequirements,
+  X402SettlementMode,
 } from '../types.js';
-import { STELLAR_TESTNET_DEFAULTS } from '../config/catalog.js';
+import {
+  STELLAR_TESTNET_DEFAULTS,
+  toolIdToSorobanSymbol,
+} from '../config/catalog.js';
+import { getEscrowContractId } from '../stellar/escrow.js';
 
 const DEV_FALLBACK_SECRET = 'orbit402-local-dev-ephemeral-hmac-secret-do-not-use-in-prod';
 
@@ -37,6 +42,19 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
     diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   }
   return diff === 0;
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+/**
+ * Deterministic 32-byte (64-char hex) Soroban challenge hash derived from
+ * the Stellar x402 text memo ("o402:<challengeId>").
+ */
+export async function deriveChallengeHash(memo: string): Promise<string> {
+  return sha256Hex(memo);
 }
 
 export function encodeBase64Json(obj: unknown): string {
@@ -150,48 +168,94 @@ export async function createPaymentChallenge(
   const challengeId = generateChallengeId();
   // Stellar Memo.text max length is 28 bytes: "o402:<16 hex>" = 21 bytes
   const memo = `o402:${challengeId}`;
+  const challengeHash = await deriveChallengeHash(memo);
   const expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
   const network = env.CAIP2_NETWORK || STELLAR_TESTNET_DEFAULTS.CAIP2_NETWORK;
   const networkPassphrase =
     env.STELLAR_NETWORK_PASSPHRASE || STELLAR_TESTNET_DEFAULTS.NETWORK_PASSPHRASE;
-  const asset = tool.assetIssuer
-    ? `${tool.assetCode}:${tool.assetIssuer}`
-    : tool.assetCode;
   const payTo = env.MERCHANT_ADDRESS;
+  const escrowContractId = getEscrowContractId(env);
+  const nativeSacId = env.NATIVE_XLM_SAC_ID || STELLAR_TESTNET_DEFAULTS.NATIVE_XLM_SAC;
+  const toolSymbol = toolIdToSorobanSymbol(tool.id);
 
-  const signature = await signQuote(getChallengeSecret(env), {
-    challengeId,
-    resource: resourcePath,
-    amount: tool.priceStroops,
-    asset,
-    payTo,
-    network,
-    memo,
-    expiresAt,
-  });
+  const assetOptions =
+    tool.acceptedAssets.length > 0
+      ? tool.acceptedAssets
+      : [
+          {
+            asset: tool.assetIssuer ? `${tool.assetCode}:${tool.assetIssuer}` : tool.assetCode,
+            assetCode: tool.assetCode,
+            assetIssuer: tool.assetIssuer,
+            sacContractId: nativeSacId,
+            amountDecimal: tool.priceXlm,
+            amountStroops: tool.priceStroops,
+            decimals: 7 as const,
+          },
+        ];
 
-  const requirement: X402PaymentRequirements = {
-    x402Version: 2,
-    scheme: 'exact-stellar',
-    network,
-    networkPassphrase,
-    asset,
-    amount: tool.priceStroops,
-    amountXlm: tool.priceXlm,
-    payTo,
-    resource: resourcePath,
-    description: `${tool.title} (${tool.priceXlm} ${tool.assetCode} on Stellar Testnet)`,
-    challengeId,
-    memo,
-    expiresAt,
-    signature,
-    settlementModes: ['tx-envelope', 'tx-hash'],
-  };
+  const accepts: X402PaymentRequirements[] = [];
+  for (const opt of assetOptions) {
+    const signature = await signQuote(getChallengeSecret(env), {
+      challengeId,
+      resource: resourcePath,
+      amount: opt.amountStroops,
+      asset: opt.asset,
+      payTo,
+      network,
+      memo,
+      expiresAt,
+    });
+
+    const isNativeXlm = opt.asset === 'XLM';
+    const settlementModes: X402SettlementMode[] =
+      isNativeXlm && escrowContractId
+        ? ['tx-envelope', 'tx-hash', 'soroban-escrow']
+        : ['tx-envelope', 'tx-hash'];
+
+    const req: X402PaymentRequirements = {
+      x402Version: 2,
+      scheme: 'exact-stellar',
+      network,
+      networkPassphrase,
+      asset: opt.asset,
+      assetCode: opt.assetCode,
+      sacContractId: opt.sacContractId,
+      amount: opt.amountStroops,
+      amountXlm: opt.amountDecimal,
+      amountDecimal: opt.amountDecimal,
+      payTo,
+      resource: resourcePath,
+      description: `${tool.title} (${opt.amountDecimal} ${opt.assetCode} on Stellar Testnet)`,
+      challengeId,
+      challengeHash,
+      memo,
+      expiresAt,
+      signature,
+      settlementModes,
+      ...(isNativeXlm && escrowContractId
+        ? {
+            sorobanEscrow: {
+              contractId: escrowContractId,
+              methods: ['pay_for_tool', 'spend_budget'],
+              tokenSacId: nativeSacId,
+              toolSymbol,
+              challengeHash,
+              explorerUrl: `${STELLAR_TESTNET_DEFAULTS.EXPLORER_CONTRACT_PREFIX}${escrowContractId}`,
+            },
+          }
+        : {}),
+    };
+    accepts.push(req);
+  }
+
+  const priceSummary = assetOptions
+    .map((o) => `${o.amountDecimal} ${o.assetCode}`)
+    .join(' or ');
 
   return {
     x402Version: 2,
-    error: `Payment required: ${tool.priceXlm} ${tool.assetCode} on ${network}`,
-    accepts: [requirement],
+    error: `Payment required: ${priceSummary} on ${network}`,
+    accepts,
   };
 }
 
@@ -201,8 +265,10 @@ export function parsePaymentHeader(rawHeader: string): X402PaymentPayload {
     throw new Error('Payment payload must be a JSON object');
   }
   const mode = decoded.mode;
-  if (mode !== 'tx-envelope' && mode !== 'tx-hash') {
-    throw new Error('Payment payload mode must be "tx-envelope" or "tx-hash"');
+  if (mode !== 'tx-envelope' && mode !== 'tx-hash' && mode !== 'soroban-escrow') {
+    throw new Error(
+      'Payment payload mode must be "tx-envelope", "tx-hash", or "soroban-escrow"'
+    );
   }
   const requiredStrings = [
     'challengeId',
@@ -221,15 +287,26 @@ export function parsePaymentHeader(rawHeader: string): X402PaymentPayload {
   if (mode === 'tx-envelope' && (typeof decoded.txXdr !== 'string' || !decoded.txXdr.trim())) {
     throw new Error('tx-envelope mode requires non-empty "txXdr"');
   }
-  if (mode === 'tx-hash' && (typeof decoded.txHash !== 'string' || !/^[0-9a-f]{64}$/i.test(decoded.txHash.trim()))) {
-    throw new Error('tx-hash mode requires a 64-char hex "txHash"');
+  if (
+    (mode === 'tx-hash' || mode === 'soroban-escrow') &&
+    (typeof decoded.txHash !== 'string' || !/^[0-9a-f]{64}$/i.test(decoded.txHash.trim()))
+  ) {
+    throw new Error(`${mode} mode requires a 64-char hex "txHash"`);
   }
 
   return {
     x402Version: typeof decoded.x402Version === 'number' ? decoded.x402Version : 2,
     scheme: typeof decoded.scheme === 'string' ? decoded.scheme : 'exact-stellar',
-    network: typeof decoded.network === 'string' ? decoded.network : STELLAR_TESTNET_DEFAULTS.CAIP2_NETWORK,
+    network:
+      typeof decoded.network === 'string'
+        ? decoded.network
+        : STELLAR_TESTNET_DEFAULTS.CAIP2_NETWORK,
+    asset: typeof decoded.asset === 'string' && decoded.asset.trim() ? decoded.asset.trim() : undefined,
     challengeId: decoded.challengeId as string,
+    challengeHash:
+      typeof decoded.challengeHash === 'string' && decoded.challengeHash.trim()
+        ? decoded.challengeHash.trim().toLowerCase()
+        : undefined,
     challengeSignature: decoded.challengeSignature as string,
     expiresAt: decoded.expiresAt as string,
     resource: decoded.resource as string,

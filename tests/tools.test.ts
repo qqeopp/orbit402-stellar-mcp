@@ -124,6 +124,14 @@ function mockSoroban(overrides: Partial<SorobanClient> = {}): SorobanClient {
       events: [],
       latestLedger: 6261999,
     }),
+    simulateTransaction: async () => ({
+      latestLedger: 6261999,
+      results: [],
+    }),
+    getTransaction: async () => ({
+      status: 'NOT_FOUND',
+      latestLedger: 6261999,
+    }),
     ...overrides,
   };
 }

@@ -8,6 +8,21 @@ async function main() {
   console.log(`\n=== Orbit402 Live Stellar Testnet End-to-End Agent Demo ===`);
   console.log(`Target Gateway: ${BASE_URL}\n`);
 
+  // Check live Soroban orbit402_escrow contract telemetry
+  const escrowRes = await fetch(`${BASE_URL}/api/v1/soroban/stats`);
+  if (escrowRes.ok) {
+    const escrow = (await escrowRes.json()) as {
+      configured?: boolean;
+      contractId?: string | null;
+      stats?: { totalCalls: number; totalVolumeXlm: string } | null;
+    };
+    if (escrow.configured && escrow.contractId) {
+      console.log(
+        `0) Live Soroban Escrow Contract: ${escrow.contractId} (on-chain calls=${escrow.stats?.totalCalls ?? 0}, volume=${escrow.stats?.totalVolumeXlm ?? '0'} XLM)`
+      );
+    }
+  }
+
   const agent = new Orbit402AgentClient({
     baseUrl: BASE_URL,
     budget: { maxPerCallXlm: '0.25', maxSessionXlm: '1.00' },

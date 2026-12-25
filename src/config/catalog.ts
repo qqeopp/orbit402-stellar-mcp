@@ -1,4 +1,4 @@
-import type { ToolCatalogEntry } from '../types.js';
+import type { ToolAssetPriceOption, ToolCatalogEntry } from '../types.js';
 
 export const STELLAR_TESTNET_DEFAULTS = {
   CAIP2_NETWORK: 'stellar:testnet',
@@ -6,6 +6,11 @@ export const STELLAR_TESTNET_DEFAULTS = {
   HORIZON_URL: 'https://horizon-testnet.stellar.org',
   SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org',
   FRIENDBOT_URL: 'https://friendbot.stellar.org',
+  NATIVE_XLM_SAC: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+  SOROBAN_ESCROW_CONTRACT_ID: 'CAJCLYT3BJ5JKZOKJBREAU4FNM7KJ4R7VXO2HYA6IOLHPUYSKOKJMWTE',
+  SAMPLE_ESCROW_CHALLENGE_HASH:
+    'fd34d87f01401a97ecd9cfc4be8ef9314a65d56d925334b08b42d00be1576265',
+  SAMPLE_ESCROW_AGENT_ADDRESS: 'GCKJYHJWSXGUZRWVW4RI3ALNVCAYAS74G4QPWHSUS24M6SQNLBUIS2T3',
   TESTNET_USDC_CODE: 'USDC',
   TESTNET_USDC_ISSUER: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
   TESTNET_USDC_SAC: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
@@ -14,12 +19,14 @@ export const STELLAR_TESTNET_DEFAULTS = {
   EXPLORER_CONTRACT_PREFIX: 'https://stellar.expert/explorer/testnet/contract/',
 } as const;
 
+export const TESTNET_USDC_ASSET_SPEC = `${STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_CODE}:${STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_ISSUER}`;
+
 export const STROOPS_PER_XLM = 10_000_000n;
 
 export function xlmToStroops(xlm: string): bigint {
   const trimmed = xlm.trim();
   if (!/^\d+(\.\d{1,7})?$/.test(trimmed)) {
-    throw new Error(`Invalid XLM amount: ${xlm}`);
+    throw new Error(`Invalid Stellar 7-decimal amount: ${xlm}`);
   }
   const [whole, frac = ''] = trimmed.split('.');
   const paddedFrac = frac.padEnd(7, '0');
@@ -35,13 +42,46 @@ export function stroopsToXlm(stroops: bigint | string): string {
   return frac.length > 0 ? `${sign}${whole}.${frac}` : `${sign}${whole}`;
 }
 
+export function toolIdToSorobanSymbol(toolId: string): string {
+  return toolId
+    .replace(/[^a-zA-Z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 32);
+}
+
+function buildMultiAssetPricing(
+  xlmDecimal: string,
+  usdcDecimal: string
+): ToolAssetPriceOption[] {
+  return [
+    {
+      asset: 'XLM',
+      assetCode: 'XLM',
+      assetIssuer: null,
+      sacContractId: STELLAR_TESTNET_DEFAULTS.NATIVE_XLM_SAC,
+      amountDecimal: xlmDecimal,
+      amountStroops: xlmToStroops(xlmDecimal).toString(),
+      decimals: 7,
+    },
+    {
+      asset: TESTNET_USDC_ASSET_SPEC,
+      assetCode: STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_CODE,
+      assetIssuer: STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_ISSUER,
+      sacContractId: STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_SAC,
+      amountDecimal: usdcDecimal,
+      amountStroops: xlmToStroops(usdcDecimal).toString(),
+      decimals: 7,
+    },
+  ];
+}
+
 export const TOOL_CATALOG: ToolCatalogEntry[] = [
   {
     id: 'pricing-catalog',
     mcpName: 'orbit_pricing_catalog',
     title: 'Orbit402 Pricing & Discovery Catalog',
     description:
-      'Returns the live x402 pricing catalog, Stellar Testnet merchant treasury address, CAIP-2 network parameters, and settlement modes (free).',
+      'Returns the live multi-asset x402 pricing catalog (XLM & Testnet USDC SAC), Stellar Testnet merchant treasury, live Soroban escrow contract metadata, and settlement modes (free).',
     tier: 'free',
     restMethod: 'GET',
     restPath: '/api/catalog',
@@ -49,6 +89,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
     priceStroops: '0',
     assetCode: 'XLM',
     assetIssuer: null,
+    acceptedAssets: [],
     inputSchema: {
       type: 'object',
       properties: {},
@@ -69,12 +110,53 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
     priceStroops: '0',
     assetCode: 'XLM',
     assetIssuer: null,
+    acceptedAssets: [],
     inputSchema: {
       type: 'object',
       properties: {},
       additionalProperties: false,
     },
     exampleInput: {},
+  },
+  {
+    id: 'soroban-x402-receipt',
+    mcpName: 'stellar_soroban_x402_receipt',
+    title: 'Soroban orbit402_escrow On-Chain Receipt & Budget Reader',
+    description:
+      'Reads live on-chain Soroban persistent storage & contract events directly from soroban-testnet.stellar.org for the Orbit402 escrow contract: global stats (total_calls, total_volume), optional challenge_hash receipt lookup, and optional AI agent escrow budget balance (free).',
+    tier: 'free',
+    restMethod: 'GET',
+    restPath: '/api/v1/soroban/stats',
+    priceXlm: '0',
+    priceStroops: '0',
+    assetCode: 'XLM',
+    assetIssuer: null,
+    acceptedAssets: [],
+    inputSchema: {
+      type: 'object',
+      properties: {
+        challengeHash: {
+          type: 'string',
+          description:
+            'Optional 64-char hex BytesN<32> challenge hash to look up via orbit402_escrow::get_receipt',
+        },
+        agentAddress: {
+          type: 'string',
+          description:
+            'Optional Stellar G... address to query pre-funded agent escrow balance via orbit402_escrow::get_budget',
+        },
+        eventLimit: {
+          type: 'number',
+          description: 'Optional max recent Soroban contract events to fetch (1-10, default 5)',
+        },
+      },
+    },
+    exampleInput: {
+      challengeHash:
+        'fd34d87f01401a97ecd9cfc4be8ef9314a65d56d925334b08b42d00be1576265',
+      agentAddress: 'GCKJYHJWSXGUZRWVW4RI3ALNVCAYAS74G4QPWHSUS24M6SQNLBUIS2T3',
+      eventLimit: 5,
+    },
   },
   {
     id: 'dex-route-optimizer',
@@ -89,6 +171,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
     priceStroops: '500000',
     assetCode: 'XLM',
     assetIssuer: null,
+    acceptedAssets: buildMultiAssetPricing('0.05', '0.01'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -109,7 +192,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
     },
     exampleInput: {
       sourceAsset: 'XLM',
-      destinationAsset: `${STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_CODE}:${STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_ISSUER}`,
+      destinationAsset: TESTNET_USDC_ASSET_SPEC,
       amount: '25',
     },
   },
@@ -126,6 +209,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
     priceStroops: '300000',
     assetCode: 'XLM',
     assetIssuer: null,
+    acceptedAssets: buildMultiAssetPricing('0.03', '0.006'),
     inputSchema: {
       type: 'object',
       required: ['target'],
@@ -142,7 +226,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
       },
     },
     exampleInput: {
-      target: STELLAR_TESTNET_DEFAULTS.TESTNET_USDC_SAC,
+      target: STELLAR_TESTNET_DEFAULTS.SOROBAN_ESCROW_CONTRACT_ID,
       recentTxLimit: 5,
     },
   },
@@ -159,6 +243,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
     priceStroops: '200000',
     assetCode: 'XLM',
     assetIssuer: null,
+    acceptedAssets: buildMultiAssetPricing('0.02', '0.004'),
     inputSchema: {
       type: 'object',
       required: ['txHash'],
@@ -170,7 +255,7 @@ export const TOOL_CATALOG: ToolCatalogEntry[] = [
       },
     },
     exampleInput: {
-      txHash: '0000000000000000000000000000000000000000000000000000000000000000',
+      txHash: '69739db153a05b0e4f7a429a958ddb5a85af078198f744554a7011ff406a75e7',
     },
   },
 ];
@@ -185,4 +270,21 @@ export function findToolByMcpName(name: string): ToolCatalogEntry | undefined {
 
 export function findToolByRestPath(path: string): ToolCatalogEntry | undefined {
   return TOOL_CATALOG.find((t) => t.restPath === path);
+}
+
+export function resolveToolAssetOption(
+  tool: ToolCatalogEntry,
+  assetSpec?: string
+): ToolAssetPriceOption | undefined {
+  const defaultSpec = tool.assetIssuer
+    ? `${tool.assetCode}:${tool.assetIssuer}`
+    : tool.assetCode;
+  const target = (assetSpec ?? defaultSpec).trim();
+  const normalized = target.toUpperCase() === 'NATIVE' ? 'XLM' : target;
+  return tool.acceptedAssets.find(
+    (opt) =>
+      opt.asset === normalized ||
+      (normalized.toUpperCase() === 'XLM' && opt.asset === 'XLM') ||
+      (normalized.toUpperCase() === 'USDC' && opt.assetCode === 'USDC')
+  );
 }

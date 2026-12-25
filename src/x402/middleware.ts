@@ -6,6 +6,7 @@ import type {
   X402SettlementReceipt,
 } from '../types.js';
 import type { HorizonClient } from '../stellar/horizon.js';
+import type { SorobanClient } from '../stellar/soroban.js';
 import {
   createPaymentChallenge,
   encodeBase64Json,
@@ -16,6 +17,7 @@ import { verifyAndSettleX402Payment } from './verifier.js';
 export interface AppVariables {
   x402Receipt?: X402SettlementReceipt;
   horizon: HorizonClient;
+  soroban: SorobanClient;
   replayStore: ReplayStore;
 }
 
@@ -31,9 +33,9 @@ export function extractPaymentHeader(c: Context): string | null {
 
 /**
  * Hono x402 v2 middleware enforcing Stellar Testnet micropayments on a route.
- * - No PAYMENT-SIGNATURE header -> 402 Payment Required + PAYMENT-REQUIRED header
- * - Valid PAYMENT-SIGNATURE -> verifies/settles on Stellar Testnet, attaches receipt
- *   to context + PAYMENT-RESPONSE & X-PAYMENT-RESPONSE headers, invokes handler
+ * - No PAYMENT-SIGNATURE header -> 402 Payment Required + PAYMENT-REQUIRED header (multi-asset XLM + USDC)
+ * - Valid PAYMENT-SIGNATURE -> verifies/settles on Stellar Testnet (classic Horizon OR Soroban orbit402_escrow),
+ *   attaches receipt to context + PAYMENT-RESPONSE & X-PAYMENT-RESPONSE headers, invokes handler
  * - Replayed tx -> 409 Conflict (REPLAY_DETECTED)
  */
 export function x402Guard(tool: ToolCatalogEntry): MiddlewareHandler<{
@@ -56,7 +58,7 @@ export function x402Guard(tool: ToolCatalogEntry): MiddlewareHandler<{
       return c.json(
         {
           ...challenge,
-          hint: 'Pay on Stellar Testnet using the memo and retry with the PAYMENT-SIGNATURE header (base64 JSON).',
+          hint: 'Pay on Stellar Testnet in XLM, Testnet USDC, or via Soroban orbit402_escrow, then retry with the PAYMENT-SIGNATURE header (base64 JSON).',
         },
         402
       );
@@ -81,6 +83,7 @@ export function x402Guard(tool: ToolCatalogEntry): MiddlewareHandler<{
       expectedResource: tool.restPath,
       payload,
       horizon: c.get('horizon'),
+      soroban: c.get('soroban'),
       store: c.get('replayStore'),
     });
 

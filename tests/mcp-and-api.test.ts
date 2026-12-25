@@ -111,6 +111,8 @@ function createTestHarness() {
     }),
     getLedgerEntries: async () => ({ entries: [], latestLedger: 6262100 }),
     getContractEvents: async () => ({ events: [], latestLedger: 6262100 }),
+    simulateTransaction: async () => ({ latestLedger: 6262100, results: [] }),
+    getTransaction: async () => ({ status: 'NOT_FOUND', latestLedger: 6262100 }),
   };
 
   const app = createApp({ horizon, soroban, replayStore: store });

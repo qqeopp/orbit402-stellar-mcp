@@ -26,6 +26,8 @@ export default defineConfig({
 			CAIP2_NETWORK: bindings.text("stellar:testnet"),
 			CHALLENGE_TTL_SECONDS: bindings.text("300"),
 			PUBLIC_BASE_URL: bindings.text("https://orbit402-stellar-mcp.uulltcy.workers.dev"),
+			SOROBAN_ESCROW_CONTRACT_ID: bindings.text("CAJCLYT3BJ5JKZOKJBREAU4FNM7KJ4R7VXO2HYA6IOLHPUYSKOKJMWTE"),
+			NATIVE_XLM_SAC_ID: bindings.text("CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"),
 			ORBIT402_KV: bindings.kv({
 				id: "0acbfaaec03a4660b61b8c492884fb74",
 			}),

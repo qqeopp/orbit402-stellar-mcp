@@ -24,6 +24,27 @@ export interface SorobanEventRecord {
   txHash?: string;
 }
 
+export interface SorobanSimulateResult {
+  latestLedger: number;
+  error?: string;
+  results?: Array<{
+    xdr?: string;
+    auth?: string[];
+  }>;
+  minResourceFee?: string;
+}
+
+export interface SorobanTransactionResult {
+  status: 'SUCCESS' | 'FAILED' | 'NOT_FOUND';
+  latestLedger: number;
+  ledger?: number;
+  createdAt?: string | number;
+  txHash?: string;
+  envelopeXdr?: string;
+  resultXdr?: string;
+  resultMetaXdr?: string;
+}
+
 export interface SorobanClient {
   getHealth(): Promise<SorobanHealthResult>;
   getLedgerEntries(keysBase64: string[]): Promise<{
@@ -35,6 +56,8 @@ export interface SorobanClient {
     startLedger: number,
     limit?: number
   ): Promise<{ events: SorobanEventRecord[]; latestLedger: number }>;
+  simulateTransaction(transactionXdr: string): Promise<SorobanSimulateResult>;
+  getTransaction(txHash: string): Promise<SorobanTransactionResult>;
 }
 
 export class StellarSorobanClient implements SorobanClient {
@@ -116,5 +139,17 @@ export class StellarSorobanClient implements SorobanClient {
       events: result.events ?? [],
       latestLedger: result.latestLedger,
     };
+  }
+
+  async simulateTransaction(transactionXdr: string): Promise<SorobanSimulateResult> {
+    return this.rpc<SorobanSimulateResult>('simulateTransaction', {
+      transaction: transactionXdr,
+    });
+  }
+
+  async getTransaction(txHash: string): Promise<SorobanTransactionResult> {
+    return this.rpc<SorobanTransactionResult>('getTransaction', {
+      hash: txHash,
+    });
   }
 }

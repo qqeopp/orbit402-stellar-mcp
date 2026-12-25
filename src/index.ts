@@ -8,6 +8,12 @@ import {
 } from './config/catalog.js';
 import { StellarHorizonClient, type HorizonClient } from './stellar/horizon.js';
 import { StellarSorobanClient, type SorobanClient } from './stellar/soroban.js';
+import {
+  getEscrowContractId,
+  queryEscrowBudget,
+  queryEscrowReceipt,
+  queryEscrowStats,
+} from './stellar/escrow.js';
 import { isValidStellarAccount } from './stellar/xdr-inspector.js';
 import { KvReplayStore, MemoryReplayStore } from './x402/store.js';
 import { extractPaymentHeader, x402Guard, type AppVariables } from './x402/middleware.js';
@@ -27,7 +33,7 @@ const fallbackMemoryStore = new MemoryReplayStore();
 export function createApp(overrides: CreateAppOverrides = {}) {
   const app = new Hono<{
     Bindings: Env;
-    Variables: AppVariables & { soroban: SorobanClient };
+    Variables: AppVariables;
   }>();
 
   app.onError((err, c) => {
@@ -91,7 +97,7 @@ export function createApp(overrides: CreateAppOverrides = {}) {
     return c.html(renderPlaygroundHtml(c.env, origin));
   });
 
-  // Self-contained browser Stellar Testnet signer bundle (zero external CDN dependencies)
+  // Self-contained browser Stellar Testnet + Freighter signer bundle (zero external CDN dependencies)
   app.get('/assets/stellar-wallet.js', (c) => {
     c.header('Content-Type', 'application/javascript; charset=utf-8');
     c.header('Cache-Control', 'public, max-age=3600');
@@ -99,15 +105,18 @@ export function createApp(overrides: CreateAppOverrides = {}) {
   });
 
   // 2. Health & Well-Known Discovery Documents (x402 + MCP)
-  app.get('/health', (c) =>
-    c.json({
+  app.get('/health', (c) => {
+    const escrowContractId = getEscrowContractId(c.env);
+    return c.json({
       ok: true,
       service: c.env.SERVICE_NAME ?? 'Orbit402 Stellar x402 Gateway & MCP',
+      version: '2.0.0',
       network: c.env.CAIP2_NETWORK || STELLAR_TESTNET_DEFAULTS.CAIP2_NETWORK,
       merchantAddress: c.env.MERCHANT_ADDRESS,
+      sorobanEscrowContractId: escrowContractId,
       timestamp: new Date().toISOString(),
-    })
-  );
+    });
+  });
 
   app.get('/.well-known/x402.json', async (c) => {
     const catalog = await buildPricingCatalogPayload(c.env, c.get('replayStore'));
@@ -116,6 +125,9 @@ export function createApp(overrides: CreateAppOverrides = {}) {
       scheme: 'exact-stellar',
       network: catalog.protocol.network,
       payTo: catalog.merchant.address,
+      settlementModes: catalog.protocol.settlementModes,
+      supportedAssets: catalog.protocol.supportedAssets,
+      sorobanEscrow: catalog.sorobanEscrow,
       resources: TOOL_CATALOG.filter((t) => t.tier === 'paid').map((t) => ({
         id: t.id,
         path: t.restPath,
@@ -124,6 +136,7 @@ export function createApp(overrides: CreateAppOverrides = {}) {
         priceStroops: t.priceStroops,
         priceXlm: t.priceXlm,
         asset: t.assetCode,
+        acceptedAssets: t.acceptedAssets,
         description: t.description,
       })),
     });
@@ -131,23 +144,26 @@ export function createApp(overrides: CreateAppOverrides = {}) {
 
   app.get('/.well-known/mcp.json', (c) => {
     const origin = c.env.PUBLIC_BASE_URL || new URL(c.req.url).origin;
+    const escrowContractId = getEscrowContractId(c.env);
     return c.json({
       name: 'orbit402-stellar-mcp',
-      version: '1.0.0',
+      version: '2.0.0',
       protocolVersion: MCP_PROTOCOL_VERSION,
       transport: 'streamable-http',
       endpoint: `${origin}/mcp`,
       paymentProtocol: 'x402-v2-stellar-testnet',
+      sorobanEscrowContractId: escrowContractId,
       tools: TOOL_CATALOG.map((t) => ({
         name: t.mcpName,
         tier: t.tier,
         priceXlm: t.priceXlm,
+        acceptedAssets: t.acceptedAssets,
         description: t.description,
       })),
     });
   });
 
-  // 3. Free Public APIs (Catalog, Recent Receipts, Network Pulse, Testnet Friendbot Helper)
+  // 3. Free Public APIs (Catalog, Recent Receipts, Network Pulse, Live Soroban Escrow RPC, Friendbot)
   app.get('/api/catalog', async (c) => {
     const payload = await buildPricingCatalogPayload(c.env, c.get('replayStore'));
     return c.json(payload);
@@ -174,6 +190,59 @@ export function createApp(overrides: CreateAppOverrides = {}) {
       }
     );
     return c.json(data);
+  });
+
+  // Live Soroban Testnet RPC Read Endpoints for orbit402_escrow
+  app.get('/api/v1/soroban/stats', async (c) => {
+    const limit = Math.min(10, Math.max(1, Number(c.req.query('events') ?? '5') || 5));
+    try {
+      const data = await queryEscrowStats(c.get('soroban'), c.env, limit);
+      return c.json(data);
+    } catch (err) {
+      return c.json(
+        {
+          error: 'SOROBAN_RPC_ERROR',
+          message: err instanceof Error ? err.message : String(err),
+        },
+        502
+      );
+    }
+  });
+
+  app.get('/api/v1/soroban/receipt/:challengeHash', async (c) => {
+    const challengeHash = c.req.param('challengeHash') ?? '';
+    try {
+      const data = await queryEscrowReceipt(c.get('soroban'), c.env, challengeHash);
+      return c.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isBadInput = msg.includes('64-character hex');
+      return c.json(
+        {
+          error: isBadInput ? 'INVALID_CHALLENGE_HASH' : 'SOROBAN_RPC_ERROR',
+          message: msg,
+        },
+        isBadInput ? 400 : 502
+      );
+    }
+  });
+
+  app.get('/api/v1/soroban/budget/:address', async (c) => {
+    const address = c.req.param('address') ?? '';
+    try {
+      const data = await queryEscrowBudget(c.get('soroban'), c.env, address);
+      return c.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isBadInput = msg.includes('valid Stellar');
+      return c.json(
+        {
+          error: isBadInput ? 'INVALID_ADDRESS' : 'SOROBAN_RPC_ERROR',
+          message: msg,
+        },
+        isBadInput ? 400 : 502
+      );
+    }
   });
 
   // Safe Testnet-only Friendbot funding proxy (eliminates browser CORS issues for judges)
@@ -295,10 +364,12 @@ export function createApp(overrides: CreateAppOverrides = {}) {
     const origin = c.env.PUBLIC_BASE_URL || new URL(c.req.url).origin;
     return c.json({
       name: 'orbit402-stellar-mcp',
+      version: '2.0.0',
       protocolVersion: MCP_PROTOCOL_VERSION,
       transport: 'streamable-http',
       endpoint: `${origin}/mcp`,
-      usage: 'POST JSON-RPC 2.0 messages (initialize, tools/list, tools/call, resources/list, resources/read) to this URL.',
+      usage:
+        'POST JSON-RPC 2.0 messages (initialize, tools/list, tools/call, resources/list, resources/read) to this URL.',
     });
   });
 

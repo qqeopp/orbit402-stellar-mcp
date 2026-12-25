@@ -1,0 +1,17 @@
+[package]
+name = "orbit402_escrow"
+version = "0.1.0"
+edition = "2021"
+description = "Orbit402 x402 AI agent payment settlement & micro-budget escrow contract on Stellar Soroban"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

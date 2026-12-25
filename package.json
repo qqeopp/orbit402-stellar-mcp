@@ -14,9 +14,11 @@
     "test": "npm run build:client && vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "demo:testnet": "tsx scripts/live-e2e-demo.ts"
+    "demo:testnet": "tsx scripts/live-e2e-demo.ts",
+    "demo:agent": "node scripts/agent-client.mjs"
   },
   "dependencies": {
+    "@stellar/freighter-api": "^6.0.2",
     "@stellar/stellar-sdk": "^17.5.0",
     "hono": "^4.7.0",
     "zod": "^3.24.2"

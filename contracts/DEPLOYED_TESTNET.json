@@ -1,0 +1,140 @@
+{
+  "contractName": "orbit402_escrow",
+  "sdkVersion": "soroban-sdk 30.1.0",
+  "cliVersion": "stellar-cli 30.1.0",
+  "protocolVersion": 30,
+  "network": "stellar:testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "sorobanRpcUrl": "https://soroban-testnet.stellar.org",
+  "horizonUrl": "https://horizon-testnet.stellar.org",
+  "deployedAt": "2026-12-25T07:42:34Z",
+  "contractId": "CAJCLYT3BJ5JKZOKJBREAU4FNM7KJ4R7VXO2HYA6IOLHPUYSKOKJMWTE",
+  "wasmHash": "1d692c02ba571d7a3df2e1142391b90eef753696ef63f1468aabce6795363b4d",
+  "wasmSizeBytes": 12467,
+  "tokenSacId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "tokenSymbol": "XLM",
+  "treasury": "GCBV7BJ5IP73OKKECKAIGXORS4QYCJJGHF5Z5SR3OVY2MWC3JIHNMQ63",
+  "deployerPublicKey": "GA273OGGRFAO2VK3SQ37MN3H7H4KWC6FXTG5JBIJQSSAMWUPREN57CO4",
+  "testAgentPublicKey": "GCKJYHJWSXGUZRWVW4RI3ALNVCAYAS74G4QPWHSUS24M6SQNLBUIS2T3",
+  "explorerLinks": {
+    "contract": "https://stellar.expert/explorer/testnet/contract/CAJCLYT3BJ5JKZOKJBREAU4FNM7KJ4R7VXO2HYA6IOLHPUYSKOKJMWTE",
+    "stellarLab": "https://lab.stellar.org/r/testnet/contract/CAJCLYT3BJ5JKZOKJBREAU4FNM7KJ4R7VXO2HYA6IOLHPUYSKOKJMWTE",
+    "treasury": "https://stellar.expert/explorer/testnet/account/GCBV7BJ5IP73OKKECKAIGXORS4QYCJJGHF5Z5SR3OVY2MWC3JIHNMQ63",
+    "tokenSac": "https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+  },
+  "sampleChallengeHash": "fd34d87f01401a97ecd9cfc4be8ef9314a65d56d925334b08b42d00be1576265",
+  "sampleChallenges": {
+    "payForTool": {
+      "preimage": "orbit402:testnet:pay_for_tool:dex_route_optimizer:v1",
+      "challengeHash": "fd34d87f01401a97ecd9cfc4be8ef9314a65d56d925334b08b42d00be1576265",
+      "toolId": "dex_route_optimizer",
+      "amountStroops": "500000",
+      "amountXlm": "0.05",
+      "payer": "GCKJYHJWSXGUZRWVW4RI3ALNVCAYAS74G4QPWHSUS24M6SQNLBUIS2T3",
+      "ledger": 6432183,
+      "timestamp": 1798184574
+    },
+    "spendBudget": {
+      "preimage": "orbit402:testnet:spend_budget:account_soroban_inspector:v1",
+      "challengeHash": "ff6c2791f0758b9de412ce3367b68fb75318bc728ad9108c19ab32fde87dc922",
+      "toolId": "account_soroban_inspector",
+      "amountStroops": "300000",
+      "amountXlm": "0.03",
+      "payer": "GCKJYHJWSXGUZRWVW4RI3ALNVCAYAS74G4QPWHSUS24M6SQNLBUIS2T3",
+      "ledger": 6432186,
+      "timestamp": 1798184589
+    }
+  },
+  "transactions": {
+    "uploadWasm": {
+      "txHash": "fb25c5d147edd074ba60466745ea1ecc98eef504ecd87f7933dd22574f252b01",
+      "ledger": 6432177,
+      "createdAt": "2026-12-25T07:42:24Z",
+      "successful": true,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/fb25c5d147edd074ba60466745ea1ecc98eef504ecd87f7933dd22574f252b01"
+    },
+    "deployContract": {
+      "txHash": "8ff686f0e24964f0863a92a24c26fde755c7e7e129295493594ffe4e5df61895",
+      "ledger": 6432179,
+      "createdAt": "2026-12-25T07:42:34Z",
+      "successful": true,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8ff686f0e24964f0863a92a24c26fde755c7e7e129295493594ffe4e5df61895"
+    },
+    "initialize": {
+      "txHash": "11f3a28ef2b4835e426a561a2758d0f1c9e00a28cd7cd299ae6519dd3299b6b4",
+      "ledger": 6432181,
+      "createdAt": "2026-12-25T07:42:44Z",
+      "successful": true,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/11f3a28ef2b4835e426a561a2758d0f1c9e00a28cd7cd299ae6519dd3299b6b4"
+    },
+    "payForTool": {
+      "txHash": "9a468a017153090e78c43e8ec51dacc443faf26a76e856880217610f6dfb171f",
+      "ledger": 6432183,
+      "createdAt": "2026-12-25T07:42:54Z",
+      "successful": true,
+      "toolId": "dex_route_optimizer",
+      "challengeHash": "fd34d87f01401a97ecd9cfc4be8ef9314a65d56d925334b08b42d00be1576265",
+      "amountStroops": "500000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9a468a017153090e78c43e8ec51dacc443faf26a76e856880217610f6dfb171f"
+    },
+    "depositBudget": {
+      "txHash": "0d9ee72ecac5cd08335bc0b8742b039682d07b4400b77626d642b001fbff06b5",
+      "ledger": 6432185,
+      "createdAt": "2026-12-25T07:43:04Z",
+      "successful": true,
+      "amountStroops": "2000000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/0d9ee72ecac5cd08335bc0b8742b039682d07b4400b77626d642b001fbff06b5"
+    },
+    "spendBudget": {
+      "txHash": "436c1bb1a2a52c55bb570fb5da21d266ecc3d366bda1032d5d9054253d323321",
+      "ledger": 6432186,
+      "createdAt": "2026-12-25T07:43:09Z",
+      "successful": true,
+      "toolId": "account_soroban_inspector",
+      "challengeHash": "ff6c2791f0758b9de412ce3367b68fb75318bc728ad9108c19ab32fde87dc922",
+      "amountStroops": "300000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/436c1bb1a2a52c55bb570fb5da21d266ecc3d366bda1032d5d9054253d323321"
+    },
+    "withdrawBudget": {
+      "txHash": "929cd5498db3b93c2eaccfcb10835efc55c123e1aec404c562519e7d529eb45f",
+      "ledger": 6432187,
+      "createdAt": "2026-12-25T07:43:14Z",
+      "successful": true,
+      "amountStroops": "200000",
+      "remainingBudgetStroops": "1500000",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/929cd5498db3b93c2eaccfcb10835efc55c123e1aec404c562519e7d529eb45f"
+    }
+  },
+  "verifiedNegativeTests": {
+    "doubleInitialize": {
+      "rejected": true,
+      "error": "HostError: Error(Contract, #1)",
+      "errorName": "AlreadyInitialized"
+    },
+    "duplicateChallengeReplay": {
+      "rejected": true,
+      "challengeHash": "fd34d87f01401a97ecd9cfc4be8ef9314a65d56d925334b08b42d00be1576265",
+      "error": "HostError: Error(Contract, #4)",
+      "errorName": "DuplicateChallenge"
+    }
+  },
+  "verifiedInitialState": {
+    "stats": {
+      "total_calls": 2,
+      "total_volume": "800000"
+    },
+    "testAgentBudgetStroops": "1500000",
+    "treasuryBalanceXlmAfterSettlement": "10000.1800000"
+  },
+  "methods": [
+    "initialize(admin: Address, token: Address, treasury: Address) -> Result<(), Orbit402Error>",
+    "pay_for_tool(payer: Address, tool_id: Symbol, challenge_hash: BytesN<32>, amount: i128) -> Result<Receipt, Orbit402Error>",
+    "deposit_budget(agent: Address, amount: i128) -> Result<i128, Orbit402Error>",
+    "withdraw_budget(agent: Address, amount: i128) -> Result<i128, Orbit402Error>",
+    "spend_budget(agent: Address, tool_id: Symbol, challenge_hash: BytesN<32>, amount: i128) -> Result<Receipt, Orbit402Error>",
+    "get_budget(agent: Address) -> i128",
+    "get_receipt(challenge_hash: BytesN<32>) -> Option<Receipt>",
+    "get_stats() -> Stats",
+    "get_config() -> Result<Config, Orbit402Error>"
+  ]
+}

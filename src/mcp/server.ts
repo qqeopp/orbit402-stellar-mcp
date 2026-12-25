@@ -8,10 +8,8 @@ import type {
 } from '../types.js';
 import type { HorizonClient } from '../stellar/horizon.js';
 import type { SorobanClient } from '../stellar/soroban.js';
-import {
-  TOOL_CATALOG,
-  findToolByMcpName,
-} from '../config/catalog.js';
+import { TOOL_CATALOG, findToolByMcpName } from '../config/catalog.js';
+import { getEscrowContractId, queryEscrowStats } from '../stellar/escrow.js';
 import {
   createPaymentChallenge,
   encodeBase64Json,
@@ -105,6 +103,7 @@ export async function handleMcpJsonRpc(
 
   switch (req.method) {
     case 'initialize': {
+      const escrowId = getEscrowContractId(ctx.env);
       return {
         status: 200,
         body: rpcOk(id, {
@@ -115,10 +114,12 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: 'orbit402-stellar-mcp',
-            version: '1.0.0',
+            version: '2.0.0',
           },
           instructions:
-            'Orbit402 is an x402-monetized Stellar Testnet MCP server. Free tools: orbit_pricing_catalog, orbit_network_pulse. Paid tools require a Stellar Testnet x402 payment via PAYMENT-SIGNATURE header, _meta["x402/payment"], or arguments.paymentProof.',
+            `Orbit402 is an x402-monetized Stellar Testnet MCP server supporting multi-asset settlement (XLM & Testnet USDC SAC)` +
+            (escrowId ? ` and Soroban orbit402_escrow (${escrowId})` : '') +
+            `. Free tools: orbit_pricing_catalog, orbit_network_pulse, stellar_soroban_x402_receipt. Paid tools require a Stellar Testnet x402 payment via PAYMENT-SIGNATURE header, _meta["x402/payment"], or arguments.paymentProof.`,
         }),
         headers,
       };
@@ -129,6 +130,7 @@ export async function handleMcpJsonRpc(
     }
 
     case 'tools/list': {
+      const escrowId = getEscrowContractId(ctx.env);
       const tools = TOOL_CATALOG.map((t) => {
         const schemaProps = {
           ...((t.inputSchema.properties as Record<string, unknown> | undefined) ?? {}),
@@ -137,14 +139,18 @@ export async function handleMcpJsonRpc(
           schemaProps.paymentProof = {
             type: 'string',
             description:
-              'Optional base64-encoded JSON x402 payment payload (can also be sent in PAYMENT-SIGNATURE HTTP header or _meta["x402/payment"]). Omit on first call to receive an x402 quote.',
+              'Optional base64-encoded JSON x402 payment payload (can also be sent in PAYMENT-SIGNATURE HTTP header or _meta["x402/payment"]). Supports XLM, Testnet USDC, and Soroban orbit402_escrow settlement. Omit on first call to receive an x402 quote.',
           };
         }
+        const multiPriceLabel =
+          t.acceptedAssets.length > 0
+            ? t.acceptedAssets.map((a) => `${a.amountDecimal} ${a.assetCode}`).join(' / ')
+            : `${t.priceXlm} ${t.assetCode}`;
         return {
           name: t.mcpName,
           description:
             t.tier === 'paid'
-              ? `[x402 Paid: ${t.priceXlm} ${t.assetCode} on Stellar Testnet] ${t.description}`
+              ? `[x402 Paid: ${multiPriceLabel} on Stellar Testnet] ${t.description}`
               : `[Free] ${t.description}`,
           inputSchema: {
             type: 'object',
@@ -159,7 +165,9 @@ export async function handleMcpJsonRpc(
               priceXlm: t.priceXlm,
               priceStroops: t.priceStroops,
               asset: t.assetCode,
+              acceptedAssets: t.acceptedAssets,
               network: ctx.env.CAIP2_NETWORK,
+              ...(escrowId ? { sorobanEscrowContractId: escrowId } : {}),
             },
           },
         };
@@ -174,15 +182,23 @@ export async function handleMcpJsonRpc(
           resources: [
             {
               uri: 'orbit402://catalog',
-              name: 'Orbit402 Pricing & Discovery Catalog',
+              name: 'Orbit402 Multi-Asset Pricing & Discovery Catalog',
               mimeType: 'application/json',
-              description: 'Live x402 tool catalog, Stellar Testnet merchant address, and stats.',
+              description:
+                'Live x402 multi-asset tool catalog (XLM + Testnet USDC SAC), Soroban escrow contract ID, and stats.',
             },
             {
               uri: 'orbit402://receipts/recent',
               name: 'Recent Verified Stellar Testnet x402 Receipts',
               mimeType: 'application/json',
               description: 'Latest on-chain Stellar Testnet settlements verified by Orbit402.',
+            },
+            {
+              uri: 'orbit402://soroban/escrow',
+              name: 'Live Soroban orbit402_escrow On-Chain Stats & Events',
+              mimeType: 'application/json',
+              description:
+                'Real-time Soroban Testnet RPC state from orbit402_escrow (total_calls, total_volume, contract events).',
             },
           ],
         }),
@@ -218,6 +234,22 @@ export async function handleMcpJsonRpc(
                 uri,
                 mimeType: 'application/json',
                 text: JSON.stringify({ receipts }, null, 2),
+              },
+            ],
+          }),
+          headers,
+        };
+      }
+      if (uri === 'orbit402://soroban/escrow') {
+        const escrowStats = await queryEscrowStats(ctx.soroban, ctx.env, 5);
+        return {
+          status: 200,
+          body: rpcOk(id, {
+            contents: [
+              {
+                uri,
+                mimeType: 'application/json',
+                text: JSON.stringify(escrowStats, null, 2),
               },
             ],
           }),
@@ -267,7 +299,7 @@ export async function handleMcpJsonRpc(
                     {
                       status: 402,
                       code: 'PAYMENT_REQUIRED',
-                      message: `Tool "${tool.mcpName}" requires ${tool.priceXlm} ${tool.assetCode} on ${ctx.env.CAIP2_NETWORK}. Pay with memo "${challenge.accepts[0]?.memo}" and retry with arguments.paymentProof, _meta["x402/payment"], or PAYMENT-SIGNATURE header.`,
+                      message: `Tool "${tool.mcpName}" requires ${tool.acceptedAssets.map((a) => `${a.amountDecimal} ${a.assetCode}`).join(' or ')} on ${ctx.env.CAIP2_NETWORK}. Pay with memo "${challenge.accepts[0]?.memo}" (or via Soroban orbit402_escrow) and retry with arguments.paymentProof, _meta["x402/payment"], or PAYMENT-SIGNATURE header.`,
                       x402: challenge,
                     },
                     null,
@@ -316,6 +348,7 @@ export async function handleMcpJsonRpc(
           expectedResource: mcpResource,
           payload,
           horizon: ctx.horizon,
+          soroban: ctx.soroban,
           store: ctx.store,
         });
 

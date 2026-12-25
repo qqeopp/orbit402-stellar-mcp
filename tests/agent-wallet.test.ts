@@ -83,6 +83,8 @@ describe('Orbit402AgentClient Spend Guard & Auto-402 Flow', () => {
       }),
       getLedgerEntries: async () => ({ entries: [], latestLedger: 6262200 }),
       getContractEvents: async () => ({ events: [], latestLedger: 6262200 }),
+      simulateTransaction: async () => ({ latestLedger: 6262200, results: [] }),
+      getTransaction: async () => ({ status: 'NOT_FOUND', latestLedger: 6262200 }),
     };
     const app = createApp({ horizon, soroban, replayStore: store });
 

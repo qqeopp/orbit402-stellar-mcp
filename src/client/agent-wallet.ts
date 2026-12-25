@@ -27,6 +27,7 @@ export interface AgentClientOptions {
   friendbotUrl?: string;
   budget?: AgentBudgetPolicy;
   settlementMode?: 'tx-envelope' | 'tx-hash';
+  preferredAsset?: string; // 'XLM' or 'USDC' / 'USDC:ISSUER'
   fetchImpl?: typeof fetch;
 }
 
@@ -51,9 +52,10 @@ export class BudgetExceededError extends Error {
 
 /**
  * Spend-capped autonomous AI agent client for Orbit402 on Stellar Testnet.
- * Automatically intercepts HTTP 402 challenges, validates per-call & session
- * XLM spend limits, builds & signs a real Stellar Testnet transaction bound to
- * the challenge memo, and retries with the x402 v2 PAYMENT-SIGNATURE header.
+ * Automatically intercepts HTTP 402 challenges, selects the preferred accepted
+ * asset (XLM or Testnet USDC), validates per-call & session spend limits, builds
+ * & signs a real Stellar Testnet transaction bound to the challenge memo, and
+ * retries with the x402 v2 PAYMENT-SIGNATURE header.
  */
 export class Orbit402AgentClient {
   public readonly keypair: Keypair;
@@ -61,6 +63,7 @@ export class Orbit402AgentClient {
   public readonly horizonUrl: string;
   public readonly friendbotUrl: string;
   public readonly settlementMode: 'tx-envelope' | 'tx-hash';
+  public readonly preferredAsset: string;
   private readonly fetchImpl: typeof fetch;
   private readonly maxPerCallStroops: bigint;
   private readonly maxSessionStroops: bigint;
@@ -79,6 +82,7 @@ export class Orbit402AgentClient {
       ''
     );
     this.settlementMode = opts.settlementMode ?? 'tx-envelope';
+    this.preferredAsset = opts.preferredAsset ?? 'XLM';
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.maxPerCallStroops = xlmToStroops(opts.budget?.maxPerCallXlm ?? '0.25');
     this.maxSessionStroops = xlmToStroops(opts.budget?.maxSessionXlm ?? '2.0');
@@ -95,6 +99,7 @@ export class Orbit402AgentClient {
         : 0n;
     return {
       publicKey: this.publicKey,
+      preferredAsset: this.preferredAsset,
       maxPerCallXlm: stroopsToXlm(this.maxPerCallStroops),
       maxSessionXlm: stroopsToXlm(this.maxSessionStroops),
       spentXlm: stroopsToXlm(this.sessionSpentStroops),
@@ -107,17 +112,32 @@ export class Orbit402AgentClient {
     return [...this.history];
   }
 
+  selectQuote(challenge: X402ChallengeEnvelope): X402PaymentRequirements {
+    const accepts = challenge.accepts ?? [];
+    const pref = this.preferredAsset.toUpperCase();
+    const matched = accepts.find(
+      (q) =>
+        q.asset.toUpperCase() === pref ||
+        q.assetCode?.toUpperCase() === pref
+    );
+    const chosen = matched ?? accepts[0];
+    if (!chosen) {
+      throw new Error('Server returned 402 without a valid x402 accept requirement');
+    }
+    return chosen;
+  }
+
   assertBudgetAllows(amountStroops: bigint): void {
     if (amountStroops > this.maxPerCallStroops) {
       throw new BudgetExceededError(
-        `Per-call spend cap exceeded: tool requires ${stroopsToXlm(amountStroops)} XLM, policy max is ${stroopsToXlm(this.maxPerCallStroops)} XLM`,
+        `Per-call spend cap exceeded: tool requires ${stroopsToXlm(amountStroops)} units, policy max is ${stroopsToXlm(this.maxPerCallStroops)}`,
         amountStroops,
         this.maxPerCallStroops
       );
     }
     if (this.sessionSpentStroops + amountStroops > this.maxSessionStroops) {
       throw new BudgetExceededError(
-        `Session spend cap exceeded: ${stroopsToXlm(this.sessionSpentStroops + amountStroops)} XLM would exceed session limit ${stroopsToXlm(this.maxSessionStroops)} XLM`,
+        `Session spend cap exceeded: ${stroopsToXlm(this.sessionSpentStroops + amountStroops)} units would exceed session limit ${stroopsToXlm(this.maxSessionStroops)}`,
         this.sessionSpentStroops + amountStroops,
         this.maxSessionStroops
       );
@@ -200,7 +220,9 @@ export class Orbit402AgentClient {
       x402Version: 2,
       scheme: req.scheme,
       network: req.network,
+      asset: req.asset,
       challengeId: req.challengeId,
+      challengeHash: req.challengeHash,
       challengeSignature: req.signature,
       expiresAt: req.expiresAt,
       resource: req.resource,
@@ -240,11 +262,7 @@ export class Orbit402AgentClient {
       ? decodeBase64Json<X402ChallengeEnvelope>(challengeHeader)
       : ((await first.json()) as X402ChallengeEnvelope);
 
-    const requirement = challengeEnvelope.accepts?.[0];
-    if (!requirement) {
-      throw new Error('Server returned 402 without a valid x402 accept requirement');
-    }
-
+    const requirement = this.selectQuote(challengeEnvelope);
     const { headerValue } = await this.buildSignedPaymentPayload(requirement, mode);
 
     const second = await this.fetchImpl(url, {
@@ -314,10 +332,7 @@ export class Orbit402AgentClient {
     }
 
     const challengeEnvelope = decodeBase64Json<X402ChallengeEnvelope>(challengeHeader);
-    const requirement = challengeEnvelope.accepts?.[0];
-    if (!requirement) {
-      throw new Error('MCP server returned PAYMENT-REQUIRED without accepts[0]');
-    }
+    const requirement = this.selectQuote(challengeEnvelope);
 
     const { headerValue } = await this.buildSignedPaymentPayload(requirement, mode);
     const second = await rpcBody(headerValue);
