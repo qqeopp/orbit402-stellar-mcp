@@ -11,12 +11,19 @@ import type { SorobanClient } from '../stellar/soroban.js';
 import {
   inspectSorobanContractEnvelope,
   inspectStellarPaymentEnvelope,
+  type ParsedSorobanInvocation,
 } from '../stellar/xdr-inspector.js';
-import { getEscrowContractId } from '../stellar/escrow.js';
+import {
+  getEscrowContractId,
+  queryEscrowConfig,
+  type EscrowConfigFetcher,
+  type EscrowOnChainConfig,
+} from '../stellar/escrow.js';
 import {
   STELLAR_TESTNET_DEFAULTS,
   resolveToolAssetOption,
   stroopsToXlm,
+  toolIdToSorobanSymbol,
   xlmToStroops,
 } from '../config/catalog.js';
 import {
@@ -36,6 +43,7 @@ export interface VerifyPaymentInput {
   soroban?: SorobanClient;
   store: ReplayStore;
   nowMs?: number;
+  fetchEscrowConfig?: EscrowConfigFetcher;
 }
 
 function horizonAssetToSpec(op: {
@@ -75,6 +83,15 @@ function toBigIntArg(val: unknown): bigint | null {
   return null;
 }
 
+function parseSorobanSymbolArg(inv: ParsedSorobanInvocation, index: number): string | null {
+  if (inv.args.length <= index) return null;
+  if (inv.argTypes && inv.argTypes[index] !== 'scvSymbol') return null;
+  const raw = inv.args[index];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 async function verifySorobanEscrowSettlement(params: {
   env: Env;
   tool: ToolCatalogEntry;
@@ -90,6 +107,7 @@ async function verifySorobanEscrowSettlement(params: {
   passphrase: string;
   horizonBase: string;
   nowMs: number;
+  fetchEscrowConfig?: EscrowConfigFetcher;
 }): Promise<VerificationOutcome> {
   const {
     env,
@@ -106,6 +124,7 @@ async function verifySorobanEscrowSettlement(params: {
     passphrase,
     horizonBase,
     nowMs,
+    fetchEscrowConfig,
   } = params;
 
   const escrowContractId = getEscrowContractId(env);
@@ -220,27 +239,87 @@ async function verifySorobanEscrowSettlement(params: {
     };
   }
 
-  // Expected ABI: pay_for_tool(payer: Address, tool_id: Symbol, challenge_hash: BytesN<32>, amount: i128)
-  //               spend_budget(agent: Address, tool_id: Symbol, challenge_hash: BytesN<32>, amount: i128)
-  const validCall = matchingContractCalls.find((inv) => {
-    if (inv.args.length < 4) return false;
-    const argHash = String(inv.args[2] ?? '').toLowerCase();
-    const argAmt = toBigIntArg(inv.args[3]);
-    return argHash === expectedChallengeHash && argAmt !== null && argAmt >= requiredStroops;
-  });
-
-  if (!validCall) {
-    const hasHashMatch = matchingContractCalls.some(
-      (inv) => String(inv.args[2] ?? '').toLowerCase() === expectedChallengeHash
-    );
+  // Verify live on-chain orbit402_escrow::get_config().treasury == env.MERCHANT_ADDRESS (fail closed)
+  const configFetcher = fetchEscrowConfig ?? queryEscrowConfig;
+  let escrowConfig: EscrowOnChainConfig;
+  try {
+    escrowConfig = await configFetcher(soroban, env, escrowContractId);
+  } catch (err) {
     return {
       ok: false,
       error: {
-        code: hasHashMatch ? 'UNDERPAYMENT' : 'CHALLENGE_HASH_MISMATCH',
+        code: 'ESCROW_CONFIG_ERROR',
+        status: 502,
+        message: `Failed to verify on-chain orbit402_escrow (${escrowContractId}) config: ${err instanceof Error ? err.message : String(err)}`,
+      },
+    };
+  }
+
+  if (escrowConfig.treasury !== env.MERCHANT_ADDRESS) {
+    return {
+      ok: false,
+      error: {
+        code: 'TREASURY_MISMATCH',
+        status: 502,
+        message: `On-chain orbit402_escrow (${escrowContractId}) treasury "${escrowConfig.treasury}" does not match configured merchant treasury "${env.MERCHANT_ADDRESS}"`,
+      },
+    };
+  }
+
+  // Expected ABI: pay_for_tool(payer: Address, tool_id: Symbol, challenge_hash: BytesN<32>, amount: i128)
+  //               spend_budget(agent: Address, tool_id: Symbol, challenge_hash: BytesN<32>, amount: i128)
+  const expectedToolSymbol = toolIdToSorobanSymbol(tool.id);
+
+  const toolMatchingCalls = matchingContractCalls.filter(
+    (inv) => parseSorobanSymbolArg(inv, 1) === expectedToolSymbol
+  );
+
+  if (toolMatchingCalls.length === 0) {
+    const observedSymbols = matchingContractCalls
+      .map((inv) => parseSorobanSymbolArg(inv, 1))
+      .filter((s): s is string => s !== null);
+    return {
+      ok: false,
+      error: {
+        code: 'TOOL_ID_MISMATCH',
         status: 402,
-        message: hasHashMatch
-          ? `Soroban escrow call paid less than required ${stroopsToXlm(requiredStroops)} ${expectedAssetCode}`
-          : `Soroban escrow call challenge_hash does not match expected ${expectedChallengeHash}`,
+        message:
+          observedSymbols.length > 0
+            ? `Soroban escrow call tool_id "${observedSymbols[0]}" does not match quoted tool symbol "${expectedToolSymbol}"`
+            : `Soroban escrow call is missing a valid Symbol tool_id argument (args[1]); expected "${expectedToolSymbol}"`,
+      },
+    };
+  }
+
+  const hashMatchingCalls = toolMatchingCalls.filter(
+    (inv) =>
+      inv.args.length >= 4 &&
+      String(inv.args[2] ?? '').toLowerCase() === expectedChallengeHash
+  );
+
+  if (hashMatchingCalls.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: 'CHALLENGE_HASH_MISMATCH',
+        status: 402,
+        message: `Soroban escrow call challenge_hash does not match expected ${expectedChallengeHash}`,
+      },
+    };
+  }
+
+  const validCall = hashMatchingCalls.find((inv) => {
+    const argAmt = toBigIntArg(inv.args[3]);
+    return argAmt !== null && argAmt >= requiredStroops;
+  });
+
+  if (!validCall) {
+    return {
+      ok: false,
+      error: {
+        code: 'UNDERPAYMENT',
+        status: 402,
+        message: `Soroban escrow call paid less than required ${stroopsToXlm(requiredStroops)} ${expectedAssetCode}`,
       },
     };
   }
@@ -296,7 +375,8 @@ async function verifySorobanEscrowSettlement(params: {
 export async function verifyAndSettleX402Payment(
   input: VerifyPaymentInput
 ): Promise<VerificationOutcome> {
-  const { env, tool, expectedResource, payload, horizon, soroban, store } = input;
+  const { env, tool, expectedResource, payload, horizon, soroban, store, fetchEscrowConfig } =
+    input;
   const nowMs = input.nowMs ?? Date.now();
 
   const assetOption = resolveToolAssetOption(tool, payload.asset);
@@ -576,6 +656,7 @@ export async function verifyAndSettleX402Payment(
       passphrase,
       horizonBase,
       nowMs,
+      fetchEscrowConfig,
     });
   }
 
@@ -599,6 +680,7 @@ export async function verifyAndSettleX402Payment(
         passphrase,
         horizonBase,
         nowMs,
+        fetchEscrowConfig,
       });
       if (sorobanFallback.ok || sorobanFallback.error.code !== 'TX_NOT_FOUND') {
         return sorobanFallback;
@@ -645,6 +727,7 @@ export async function verifyAndSettleX402Payment(
       passphrase,
       horizonBase,
       nowMs,
+      fetchEscrowConfig,
     });
   }
 

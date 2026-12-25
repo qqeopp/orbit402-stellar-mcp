@@ -3,7 +3,7 @@
 use super::*;
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{storage::Persistent as _, Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
     token::{Client as TokenClient, StellarAssetClient},
     Address, BytesN, Env, IntoVal, Symbol,
 };
@@ -460,4 +460,76 @@ fn test_explicit_mock_auth_enforced_for_spend_and_withdraw() {
 
     assert_eq!(client.get_budget(&agent), 500_000);
     assert_eq!(TokenClient::new(&env, &token_id).balance(&treasury), 500_000);
+}
+
+#[test]
+fn test_receipt_persistent_ttl_extended_to_180_day_window() {
+    // 1. Under default soroban-sdk 30.1.0 test env (max_entry_ttl = 6_312_000)
+    let (env, _, _, payer, agent, _, contract_id) = setup_env();
+    let client = Orbit402EscrowContractClient::new(&env, &contract_id);
+
+    let ch_direct = challenge_hash(&env, 0xA1);
+    client.pay_for_tool(
+        &payer,
+        &Symbol::new(&env, "dex_route_optimizer"),
+        &ch_direct,
+        &500_000,
+    );
+
+    let direct_ttl = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Receipt(ch_direct.clone()))
+    });
+    assert_eq!(direct_ttl, RECEIPT_TTL_EXTEND_TO);
+
+    // 2. Under exact live Stellar Testnet Protocol 30 StateArchival limits
+    //    (max_entry_ttl = 3_110_400, min_persistent_entry_ttl = 120_960):
+    //    Soroban host clamps persistent live_until to sequence + max_entry_ttl - 1.
+    env.ledger().with_mut(|li| {
+        li.min_persistent_entry_ttl = 120_960;
+        li.max_entry_ttl = 3_110_400;
+    });
+    client.deposit_budget(&agent, &1_000_000);
+    let ch_budget = challenge_hash(&env, 0xB2);
+    client.spend_budget(
+        &agent,
+        &Symbol::new(&env, "account_soroban_inspector"),
+        &ch_budget,
+        &300_000,
+    );
+
+    let budget_ttl = env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .get_ttl(&DataKey::Receipt(ch_budget.clone()))
+    });
+    assert_eq!(budget_ttl, 3_110_399);
+}
+
+#[test]
+fn test_pay_for_tool_cei_atomic_rollback_on_insufficient_balance() {
+    let (env, _, treasury, payer, _, token_id, contract_id) = setup_env();
+    let client = Orbit402EscrowContractClient::new(&env, &contract_id);
+    let token_client = TokenClient::new(&env, &token_id);
+
+    // Payer only has 10_000_000 stroops; attempting to pay 50_000_000 must fail
+    // during token transfer and atomically revert the pre-written Receipt & Stats.
+    let ch = challenge_hash(&env, 0xE5);
+    let res = client.try_pay_for_tool(
+        &payer,
+        &Symbol::new(&env, "dex_route_optimizer"),
+        &ch,
+        &50_000_000,
+    );
+    assert!(res.is_err());
+    assert_eq!(client.get_receipt(&ch), None);
+    assert_eq!(
+        client.get_stats(),
+        Stats {
+            total_calls: 0,
+            total_volume: 0,
+        }
+    );
+    assert_eq!(token_client.balance(&treasury), 0);
 }

@@ -110,7 +110,7 @@ export function createApp(overrides: CreateAppOverrides = {}) {
     return c.json({
       ok: true,
       service: c.env.SERVICE_NAME ?? 'Orbit402 Stellar x402 Gateway & MCP',
-      version: '2.0.0',
+      version: '2.0.1',
       network: c.env.CAIP2_NETWORK || STELLAR_TESTNET_DEFAULTS.CAIP2_NETWORK,
       merchantAddress: c.env.MERCHANT_ADDRESS,
       sorobanEscrowContractId: escrowContractId,
@@ -147,7 +147,7 @@ export function createApp(overrides: CreateAppOverrides = {}) {
     const escrowContractId = getEscrowContractId(c.env);
     return c.json({
       name: 'orbit402-stellar-mcp',
-      version: '2.0.0',
+      version: '2.0.1',
       protocolVersion: MCP_PROTOCOL_VERSION,
       transport: 'streamable-http',
       endpoint: `${origin}/mcp`,
@@ -364,7 +364,7 @@ export function createApp(overrides: CreateAppOverrides = {}) {
     const origin = c.env.PUBLIC_BASE_URL || new URL(c.req.url).origin;
     return c.json({
       name: 'orbit402-stellar-mcp',
-      version: '2.0.0',
+      version: '2.0.1',
       protocolVersion: MCP_PROTOCOL_VERSION,
       transport: 'streamable-http',
       endpoint: `${origin}/mcp`,

@@ -17,6 +17,8 @@
 
 All machine-readable deployment metadata is stored in [`DEPLOYED_TESTNET.json`](./DEPLOYED_TESTNET.json). **Zero Stellar secret keys (`S...`) are stored anywhere in this repository.**
 
+> **v2.0.1 Source Hardening Note**: Following code review, [`orbit402_escrow/src/lib.rs`](./orbit402_escrow/src/lib.rs) was hardened to (1) refactor `pay_for_tool` to strict Checks-Effects-Interactions (persisting `Receipt`, updating `Stats`, and extending TTL *before* `token_client.transfer`, matching `spend_budget`), and (2) extend `Receipt` persistent TTL from ~29 days (`500_000` ledgers) to the Stellar Testnet Protocol 30 maximum archival window (~180 days / `3_110_400` ledgers, `RECEIPT_TTL_THRESHOLD = 1_555_200`). The live Testnet Contract ID `CAJCLYT3BJ5JKZOKJBREAU4FNM7KJ4R7VXO2HYA6IOLHPUYSKOKJMWTE` is intentionally kept unchanged so existing Stellar.Expert links, on-chain receipts, and hackathon references remain stable; the v2.0.1 source is verified by `cargo clippy --all-targets -- -D warnings` and `cargo test`.
+
 ## Verified On-Chain Testnet Transactions
 
 | Step | Action | Ledger | Transaction Hash | Result |
@@ -79,7 +81,7 @@ All events use `#[contractevent]` map payloads with top-level namespace topic `"
 - Rust toolchain (`rustup target add wasm32v1-none`)
 - Stellar CLI (`stellar-cli` v30+)
 
-### Run Full Unit Test Suite (13 Tests) & Clippy
+### Run Full Unit Test Suite (15 Tests) & Clippy
 
 ```bash
 cd contracts

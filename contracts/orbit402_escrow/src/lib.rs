@@ -23,12 +23,19 @@ use soroban_sdk::{
     Env, Symbol,
 };
 
-/// Ledger TTL thresholds (~5.8 days threshold, ~29 days extension at ~5s/ledger).
+/// Ledger TTL thresholds (~5.8 days threshold, ~29 days extension at ~5s/ledger)
+/// for contract instance and active agent micro-budget storage.
 const INSTANCE_TTL_THRESHOLD: u32 = 100_000;
 const INSTANCE_TTL_EXTEND_TO: u32 = 500_000;
 
 const PERSISTENT_TTL_THRESHOLD: u32 = 100_000;
 const PERSISTENT_TTL_EXTEND_TO: u32 = 500_000;
+
+/// Extended persistent TTL for immutable x402 settlement receipts (~180 days at ~5s/ledger).
+/// Matches Stellar Testnet Protocol 30 `state_archival.max_entry_ttl` (`3_110_400` ledgers;
+/// Soroban host clamps persistent `live_until` to `sequence + max_entry_ttl - 1`).
+const RECEIPT_TTL_THRESHOLD: u32 = 1_555_200;
+const RECEIPT_TTL_EXTEND_TO: u32 = 3_110_400;
 
 /// Contract error codes surfaced deterministically via Soroban host errors.
 #[contracterror]
@@ -210,9 +217,6 @@ impl Orbit402EscrowContract {
             return Err(Orbit402Error::DuplicateChallenge);
         }
 
-        let token_client = token::Client::new(&env, &config.token);
-        token_client.transfer(&payer, &config.treasury, &amount);
-
         let receipt = Receipt {
             payer: payer.clone(),
             tool_id: tool_id.clone(),
@@ -221,9 +225,13 @@ impl Orbit402EscrowContract {
             timestamp: env.ledger().timestamp(),
         };
 
+        // Checks-effects-interactions: persist receipt, stats, and TTL before external token transfer.
         save_receipt(&env, &receipt_key, &receipt);
         increment_stats(&env, amount)?;
         bump_instance_ttl(&env);
+
+        let token_client = token::Client::new(&env, &config.token);
+        token_client.transfer(&payer, &config.treasury, &amount);
 
         ToolPaidEvent {
             payer,
@@ -430,7 +438,7 @@ fn save_receipt(env: &Env, key: &DataKey, receipt: &Receipt) {
     env.storage().persistent().set(key, receipt);
     env.storage()
         .persistent()
-        .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+        .extend_ttl(key, RECEIPT_TTL_THRESHOLD, RECEIPT_TTL_EXTEND_TO);
 }
 
 fn increment_stats(env: &Env, amount: i128) -> Result<(), Orbit402Error> {

@@ -22,6 +22,7 @@ export interface ParsedSorobanInvocation {
   contractId: string;
   functionName: string;
   args: unknown[];
+  argTypes?: string[];
 }
 
 export interface ParsedStellarTxEnvelope {
@@ -126,11 +127,14 @@ function extractSorobanInvocationsFromTx(innerTx: Transaction): ParsedSorobanInv
     if (!contractAddress) continue;
     try {
       const contractId = Address.fromScAddress(contractAddress).toString();
-      const decodedArgs = (args ?? []).map((a) => normalizeScValNative(scValToNative(a)));
+      const rawArgs = args ?? [];
+      const decodedArgs = rawArgs.map((a) => normalizeScValNative(scValToNative(a)));
+      const argTypes = rawArgs.map((a) => a.type);
       invocations.push({
         contractId,
         functionName: decodeXdrString(functionName),
         args: decodedArgs,
+        argTypes,
       });
     } catch {
       // ignore malformed host function args

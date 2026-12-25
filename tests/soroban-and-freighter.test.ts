@@ -15,8 +15,17 @@ import { createApp } from '../src/index.js';
 import {
   STELLAR_TESTNET_DEFAULTS,
   TESTNET_USDC_ASSET_SPEC,
+  TOOL_CATALOG,
   findToolById,
+  toolIdToSorobanSymbol,
 } from '../src/config/catalog.js';
+import deployedTestnet from '../contracts/DEPLOYED_TESTNET.json';
+import {
+  clearEscrowConfigCache,
+  queryEscrowConfig,
+  queryEscrowEvents,
+  resolveEscrowStartLedger,
+} from '../src/stellar/escrow.js';
 import {
   createPaymentChallenge,
   decodeBase64Json,
@@ -129,7 +138,25 @@ function makeMockHorizon(overrides: Partial<HorizonClient> = {}): HorizonClient 
   };
 }
 
+function makeConfigScVal(treasury: string = MERCHANT_KP.publicKey()) {
+  return nativeToScVal(
+    {
+      admin: Address.fromString(MERCHANT_KP.publicKey()),
+      token: Address.fromString(STELLAR_TESTNET_DEFAULTS.NATIVE_XLM_SAC),
+      treasury: Address.fromString(treasury),
+    },
+    {
+      type: {
+        admin: ['symbol', 'address'],
+        token: ['symbol', 'address'],
+        treasury: ['symbol', 'address'],
+      },
+    }
+  );
+}
+
 function makeMockSoroban(overrides: Partial<SorobanClient> = {}): SorobanClient {
+  const defaultConfigXdr = makeConfigScVal().toXdr('base64');
   return {
     getHealth: async () => ({
       status: 'healthy',
@@ -139,7 +166,20 @@ function makeMockSoroban(overrides: Partial<SorobanClient> = {}): SorobanClient 
     }),
     getLedgerEntries: async () => ({ entries: [], latestLedger: 6300005 }),
     getContractEvents: async () => ({ events: [], latestLedger: 6300005 }),
-    simulateTransaction: async () => ({ latestLedger: 6300005, results: [] }),
+    simulateTransaction: async (txXdr) => {
+      try {
+        const parsed = inspectSorobanContractEnvelope(
+          txXdr,
+          SOROBAN_ENV.STELLAR_NETWORK_PASSPHRASE
+        );
+        if (parsed.sorobanInvocations[0]?.functionName === 'get_config') {
+          return { latestLedger: 6300005, results: [{ xdr: defaultConfigXdr }] };
+        }
+      } catch {
+        // ignore non-contract XDR in unrelated tests
+      }
+      return { latestLedger: 6300005, results: [] };
+    },
     getTransaction: async () => ({ status: 'NOT_FOUND', latestLedger: 6300005 }),
     ...overrides,
   };
@@ -267,6 +307,10 @@ describe('Multi-Asset x402 Pricing (Native XLM + Testnet USDC SAC)', () => {
 
 describe('Soroban orbit402_escrow x402 Verifier & Live RPC Read Endpoints', () => {
   const dexTool = findToolById('dex-route-optimizer')!;
+
+  afterEach(() => {
+    clearEscrowConfigCache();
+  });
 
   it('verifies real Soroban pay_for_tool & spend_budget txs and blocks replay with 409', async () => {
     const store = new MemoryReplayStore();
@@ -712,6 +756,377 @@ describe('Soroban orbit402_escrow x402 Verifier & Live RPC Read Endpoints', () =
     expect(wkJson.sorobanEscrow.configured).toBe(true);
     expect(wkJson.sorobanEscrow.contractId).toBe(MOCK_ESCROW_CONTRACT_ID);
     expect(wkJson.supportedAssets.map((a) => a.code)).toEqual(['XLM', 'USDC']);
+  });
+
+  it('enforces Soroban args[1] tool_id Symbol matching and keeps paid tool catalog symbols consistent', async () => {
+    // 1. Verify 100% consistency between TOOL_CATALOG paid tools, toolIdToSorobanSymbol, and 402 quote hints
+    const paidTools = TOOL_CATALOG.filter((t) => t.tier === 'paid');
+    const seenSymbols = new Set<string>();
+    for (const paidTool of paidTools) {
+      const sym = toolIdToSorobanSymbol(paidTool.id);
+      expect(sym).toMatch(/^[a-zA-Z0-9_]{1,32}$/);
+      expect(seenSymbols.has(sym)).toBe(false);
+      seenSymbols.add(sym);
+      const ch = await createPaymentChallenge(SOROBAN_ENV, paidTool, paidTool.restPath);
+      expect(ch.accepts[0]?.sorobanEscrow?.toolSymbol).toBe(sym);
+    }
+    expect(toolIdToSorobanSymbol('dex-route-optimizer')).toBe('dex_route_optimizer');
+    expect(toolIdToSorobanSymbol('account-soroban-inspector')).toBe('account_soroban_inspector');
+    expect(toolIdToSorobanSymbol('tx-receipt-auditor')).toBe('tx_receipt_auditor');
+
+    const now = Date.now();
+    const challenge = await createPaymentChallenge(SOROBAN_ENV, dexTool, dexTool.restPath, now);
+    const quote = challenge.accepts[0]!;
+    const expectedHash = await deriveChallengeHash(quote.memo);
+
+    // 2. Wrong tool_id Symbol in pay_for_tool -> rejected with TOOL_ID_MISMATCH
+    const wrongToolPayTx = buildSignedEscrowTx({
+      contractId: MOCK_ESCROW_CONTRACT_ID,
+      method: 'pay_for_tool',
+      payer: AGENT_KP,
+      toolSymbol: 'account_soroban_inspector',
+      challengeHashHex: expectedHash,
+      amountStroops: 500_000n,
+    });
+
+    // 3. Wrong tool_id Symbol in spend_budget -> rejected with TOOL_ID_MISMATCH
+    const wrongToolSpendTx = buildSignedEscrowTx({
+      contractId: MOCK_ESCROW_CONTRACT_ID,
+      method: 'spend_budget',
+      payer: AGENT_KP,
+      toolSymbol: 'tx_receipt_auditor',
+      challengeHashHex: expectedHash,
+      amountStroops: 500_000n,
+    });
+
+    // 4. Non-Symbol ScVal::String in args[1] -> rejected with TOOL_ID_MISMATCH
+    const contract = new Contract(MOCK_ESCROW_CONTRACT_ID);
+    const stringArgTx = new TransactionBuilder(new Account(AGENT_KP.publicKey(), '501'), {
+      fee: '1000',
+      networkPassphrase: SOROBAN_ENV.STELLAR_NETWORK_PASSPHRASE,
+    })
+      .addOperation(
+        contract.call(
+          'pay_for_tool',
+          Address.fromString(AGENT_KP.publicKey()).toScVal(),
+          nativeToScVal('dex_route_optimizer', { type: 'string' }),
+          nativeToScVal(hexToBytes(expectedHash), { type: 'bytes' }),
+          nativeToScVal(500_000n, { type: 'i128' })
+        )
+      )
+      .setTimeout(180)
+      .build();
+    stringArgTx.sign(AGENT_KP);
+    const stringArgHash = bytesToHex(stringArgTx.hash());
+
+    // 5. Missing args[1] altogether -> rejected with TOOL_ID_MISMATCH
+    const missingArgTx = new TransactionBuilder(new Account(AGENT_KP.publicKey(), '502'), {
+      fee: '1000',
+      networkPassphrase: SOROBAN_ENV.STELLAR_NETWORK_PASSPHRASE,
+    })
+      .addOperation(
+        contract.call('pay_for_tool', Address.fromString(AGENT_KP.publicKey()).toScVal())
+      )
+      .setTimeout(180)
+      .build();
+    missingArgTx.sign(AGENT_KP);
+    const missingArgHash = bytesToHex(missingArgTx.hash());
+
+    const txMap = new Map([
+      [wrongToolPayTx.hash, wrongToolPayTx.xdr],
+      [wrongToolSpendTx.hash, wrongToolSpendTx.xdr],
+      [stringArgHash, stringArgTx.toXDR()],
+      [missingArgHash, missingArgTx.toXDR()],
+    ]);
+
+    const soroban = makeMockSoroban({
+      getTransaction: async (hash) => {
+        const envelopeXdr = txMap.get(hash);
+        return envelopeXdr
+          ? {
+              status: 'SUCCESS',
+              latestLedger: 6300080,
+              ledger: 6300079,
+              createdAt: Math.floor(now / 1000),
+              txHash: hash,
+              envelopeXdr,
+            }
+          : { status: 'NOT_FOUND', latestLedger: 6300080 };
+      },
+    });
+
+    for (const badHash of [
+      wrongToolPayTx.hash,
+      wrongToolSpendTx.hash,
+      stringArgHash,
+      missingArgHash,
+    ]) {
+      const outcome = await verifyAndSettleX402Payment({
+        env: SOROBAN_ENV,
+        tool: dexTool,
+        expectedResource: dexTool.restPath,
+        payload: {
+          asset: 'XLM',
+          challengeId: quote.challengeId,
+          challengeHash: expectedHash,
+          challengeSignature: quote.signature,
+          expiresAt: quote.expiresAt,
+          resource: quote.resource,
+          amount: quote.amount,
+          payTo: quote.payTo,
+          memo: quote.memo,
+          mode: 'soroban-escrow',
+          txHash: badHash,
+        },
+        horizon: makeMockHorizon(),
+        soroban,
+        store: new MemoryReplayStore(),
+        nowMs: now + 1000,
+      });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error.status).toBe(402);
+        expect(outcome.error.code).toBe('TOOL_ID_MISMATCH');
+      }
+    }
+
+    // 6. Matching tx-receipt-auditor tool_id succeeds cleanly
+    const auditorTool = findToolById('tx-receipt-auditor')!;
+    const auditorChallenge = await createPaymentChallenge(
+      SOROBAN_ENV,
+      auditorTool,
+      auditorTool.restPath,
+      now
+    );
+    const auditorQuote = auditorChallenge.accepts[0]!;
+    const auditorHash = await deriveChallengeHash(auditorQuote.memo);
+    const auditorTx = buildSignedEscrowTx({
+      contractId: MOCK_ESCROW_CONTRACT_ID,
+      method: 'pay_for_tool',
+      payer: AGENT_KP,
+      toolSymbol: 'tx_receipt_auditor',
+      challengeHashHex: auditorHash,
+      amountStroops: 200_000n,
+    });
+    txMap.set(auditorTx.hash, auditorTx.xdr);
+
+    const okAuditor = await verifyAndSettleX402Payment({
+      env: SOROBAN_ENV,
+      tool: auditorTool,
+      expectedResource: auditorTool.restPath,
+      payload: {
+        asset: 'XLM',
+        challengeId: auditorQuote.challengeId,
+        challengeHash: auditorHash,
+        challengeSignature: auditorQuote.signature,
+        expiresAt: auditorQuote.expiresAt,
+        resource: auditorQuote.resource,
+        amount: auditorQuote.amount,
+        payTo: auditorQuote.payTo,
+        memo: auditorQuote.memo,
+        mode: 'soroban-escrow',
+        txHash: auditorTx.hash,
+      },
+      horizon: makeMockHorizon(),
+      soroban,
+      store: new MemoryReplayStore(),
+      nowMs: now + 1000,
+    });
+    expect(okAuditor.ok).toBe(true);
+  });
+
+  it('verifies on-chain get_config().treasury == MERCHANT_ADDRESS (fail closed) and caches per (rpcUrl, contractId)', async () => {
+    const attackerKp = Keypair.random();
+    const now = Date.now();
+    const challenge = await createPaymentChallenge(SOROBAN_ENV, dexTool, dexTool.restPath, now);
+    const quote = challenge.accepts[0]!;
+    const expectedHash = await deriveChallengeHash(quote.memo);
+
+    const validPayTx = buildSignedEscrowTx({
+      contractId: MOCK_ESCROW_CONTRACT_ID,
+      method: 'pay_for_tool',
+      payer: AGENT_KP,
+      toolSymbol: 'dex_route_optimizer',
+      challengeHashHex: expectedHash,
+      amountStroops: 500_000n,
+    });
+
+    const basePayload = {
+      asset: 'XLM',
+      challengeId: quote.challengeId,
+      challengeHash: expectedHash,
+      challengeSignature: quote.signature,
+      expiresAt: quote.expiresAt,
+      resource: quote.resource,
+      amount: quote.amount,
+      payTo: quote.payTo,
+      memo: quote.memo,
+      mode: 'soroban-escrow' as const,
+      txHash: validPayTx.hash,
+    };
+
+    const makeTxSoroban = (simulateTransaction: SorobanClient['simulateTransaction']) =>
+      makeMockSoroban({
+        simulateTransaction,
+        getTransaction: async (hash) =>
+          hash === validPayTx.hash
+            ? {
+                status: 'SUCCESS',
+                latestLedger: 6300090,
+                ledger: 6300089,
+                createdAt: Math.floor(now / 1000),
+                txHash: validPayTx.hash,
+                envelopeXdr: validPayTx.xdr,
+              }
+            : { status: 'NOT_FOUND', latestLedger: 6300090 },
+      });
+
+    // 1. Live RPC simulation returns mismatched treasury -> fail closed with TREASURY_MISMATCH
+    const badTreasuryXdr = makeConfigScVal(attackerKp.publicKey()).toXdr('base64');
+    const badTreasurySoroban = makeTxSoroban(async () => ({
+      latestLedger: 6300090,
+      results: [{ xdr: badTreasuryXdr }],
+    }));
+
+    const rpcMismatch = await verifyAndSettleX402Payment({
+      env: SOROBAN_ENV,
+      tool: dexTool,
+      expectedResource: dexTool.restPath,
+      payload: basePayload,
+      horizon: makeMockHorizon(),
+      soroban: badTreasurySoroban,
+      store: new MemoryReplayStore(),
+      nowMs: now + 1000,
+    });
+    expect(rpcMismatch.ok).toBe(false);
+    if (!rpcMismatch.ok) {
+      expect(rpcMismatch.error.status).toBe(502);
+      expect(rpcMismatch.error.code).toBe('TREASURY_MISMATCH');
+    }
+
+    // 2. Cleanly injected fetchEscrowConfig returning wrong treasury -> fail closed with TREASURY_MISMATCH
+    clearEscrowConfigCache();
+    const injectedMismatch = await verifyAndSettleX402Payment({
+      env: SOROBAN_ENV,
+      tool: dexTool,
+      expectedResource: dexTool.restPath,
+      payload: basePayload,
+      horizon: makeMockHorizon(),
+      soroban: makeTxSoroban(async () => ({ latestLedger: 6300090, results: [] })),
+      store: new MemoryReplayStore(),
+      nowMs: now + 1000,
+      fetchEscrowConfig: async () => ({
+        admin: MERCHANT_KP.publicKey(),
+        token: STELLAR_TESTNET_DEFAULTS.NATIVE_XLM_SAC,
+        treasury: attackerKp.publicKey(),
+        latestLedger: 6300090,
+      }),
+    });
+    expect(injectedMismatch.ok).toBe(false);
+    if (!injectedMismatch.ok) {
+      expect(injectedMismatch.error.status).toBe(502);
+      expect(injectedMismatch.error.code).toBe('TREASURY_MISMATCH');
+    }
+
+    // 3. RPC error while reading get_config() -> fail closed with ESCROW_CONFIG_ERROR (and never cached)
+    clearEscrowConfigCache();
+    const failingSoroban = makeTxSoroban(async () => {
+      throw new Error('Soroban RPC timeout');
+    });
+    const rpcErr = await verifyAndSettleX402Payment({
+      env: SOROBAN_ENV,
+      tool: dexTool,
+      expectedResource: dexTool.restPath,
+      payload: basePayload,
+      horizon: makeMockHorizon(),
+      soroban: failingSoroban,
+      store: new MemoryReplayStore(),
+      nowMs: now + 1000,
+    });
+    expect(rpcErr.ok).toBe(false);
+    if (!rpcErr.ok) {
+      expect(rpcErr.error.status).toBe(502);
+      expect(rpcErr.error.code).toBe('ESCROW_CONFIG_ERROR');
+    }
+
+    // 4. Per-isolate TTL/memo cache keyed by (rpcUrl, contractId) avoids repeated RPC calls
+    let simCalls = 0;
+    const goodConfigXdr = makeConfigScVal(MERCHANT_KP.publicKey()).toXdr('base64');
+    const countingSoroban = makeMockSoroban({
+      simulateTransaction: async () => {
+        simCalls++;
+        return { latestLedger: 6300095, results: [{ xdr: goodConfigXdr }] };
+      },
+    });
+
+    const c1 = await queryEscrowConfig(countingSoroban, SOROBAN_ENV, MOCK_ESCROW_CONTRACT_ID, {
+      nowMs: 1_000,
+      ttlMs: 60_000,
+    });
+    const c2 = await queryEscrowConfig(countingSoroban, SOROBAN_ENV, MOCK_ESCROW_CONTRACT_ID, {
+      nowMs: 30_000,
+      ttlMs: 60_000,
+    });
+    expect(c1.treasury).toBe(MERCHANT_KP.publicKey());
+    expect(c2.treasury).toBe(MERCHANT_KP.publicKey());
+    expect(simCalls).toBe(1); // Cache hit on same (rpcUrl, contractId)
+
+    // Different rpcUrl misses cache
+    await queryEscrowConfig(
+      countingSoroban,
+      { ...SOROBAN_ENV, SOROBAN_RPC_URL: 'https://alt-rpc.testnet.stellar.org' },
+      MOCK_ESCROW_CONTRACT_ID,
+      { nowMs: 30_000, ttlMs: 60_000 }
+    );
+    expect(simCalls).toBe(2);
+
+    // Different contractId misses cache
+    await queryEscrowConfig(countingSoroban, SOROBAN_ENV, OTHER_CONTRACT_ID, {
+      nowMs: 30_000,
+      ttlMs: 60_000,
+    });
+    expect(simCalls).toBe(3);
+
+    // Expired TTL misses cache
+    await queryEscrowConfig(countingSoroban, SOROBAN_ENV, MOCK_ESCROW_CONTRACT_ID, {
+      nowMs: 70_000,
+      ttlMs: 60_000,
+    });
+    expect(simCalls).toBe(4);
+  });
+
+  it('queryEscrowEvents honors env.ORBIT402_ESCROW_START_LEDGER and DEPLOYED_TESTNET.json deploy ledger', async () => {
+    const expectedJsonStart = Math.max(1, deployedTestnet.transactions.deployContract.ledger - 5);
+    expect(resolveEscrowStartLedger()).toBe(expectedJsonStart);
+    expect(resolveEscrowStartLedger({ ORBIT402_ESCROW_START_LEDGER: '6412345' })).toBe(6412345);
+    expect(resolveEscrowStartLedger({ ORBIT402_ESCROW_START_LEDGER: 'not-a-number' })).toBe(
+      expectedJsonStart
+    );
+
+    const seenStartLedgers: number[] = [];
+    const soroban = makeMockSoroban({
+      getHealth: async () => ({
+        status: 'healthy',
+        latestLedger: 6450000,
+        oldestLedger: 6350000,
+        ledgerRetentionWindow: 100000,
+      }),
+      getContractEvents: async (_contractId, startLedger) => {
+        seenStartLedgers.push(startLedger);
+        return { events: [], latestLedger: 6450000 };
+      },
+    });
+
+    // 1. With optional env.ORBIT402_ESCROW_START_LEDGER configured
+    await queryEscrowEvents(soroban, MOCK_ESCROW_CONTRACT_ID, 5, {
+      ORBIT402_ESCROW_START_LEDGER: '6412345',
+    });
+    expect(seenStartLedgers).toEqual([6445000, 6412345]);
+
+    // 2. Without env var -> falls back to DEPLOYED_TESTNET.json deployContract.ledger minus buffer
+    seenStartLedgers.length = 0;
+    await queryEscrowEvents(soroban, MOCK_ESCROW_CONTRACT_ID, 5, {});
+    expect(seenStartLedgers).toEqual([6445000, expectedJsonStart]);
   });
 });
 

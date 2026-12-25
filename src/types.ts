@@ -12,6 +12,7 @@ export interface Env {
   PUBLIC_BASE_URL?: string;
   SOROBAN_ESCROW_CONTRACT_ID?: string;
   NATIVE_XLM_SAC_ID?: string;
+  ORBIT402_ESCROW_START_LEDGER?: string;
 }
 
 export type ToolPricingTier = 'free' | 'paid';
@@ -146,6 +147,9 @@ export interface X402VerificationError {
     | 'TX_SUBMIT_FAILED'
     | 'TX_TOO_OLD'
     | 'CONTRACT_MISMATCH'
+    | 'TOOL_ID_MISMATCH'
+    | 'TREASURY_MISMATCH'
+    | 'ESCROW_CONFIG_ERROR'
     | 'CHALLENGE_HASH_MISMATCH'
     | 'SOROBAN_NOT_CONFIGURED';
   status: 400 | 402 | 409 | 502;

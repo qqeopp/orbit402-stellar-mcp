@@ -10,6 +10,7 @@ import {
 import type { Env } from '../types.js';
 import type { SorobanClient, SorobanEventRecord } from './soroban.js';
 import { STELLAR_TESTNET_DEFAULTS, stroopsToXlm } from '../config/catalog.js';
+import deployedTestnet from '../../contracts/DEPLOYED_TESTNET.json';
 import {
   decodeScValBase64Safe,
   hexToBytes,
@@ -17,6 +18,53 @@ import {
   isValidStellarAccount,
   normalizeScValNative,
 } from './xdr-inspector.js';
+
+export interface EscrowOnChainConfig {
+  admin: string;
+  token: string;
+  treasury: string;
+  latestLedger: number;
+}
+
+export type EscrowConfigFetcher = (
+  soroban: SorobanClient,
+  env: Env,
+  contractId: string
+) => Promise<EscrowOnChainConfig>;
+
+const ESCROW_CONFIG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes (Config is immutable after initialize)
+const ESCROW_CONFIG_CACHE_MAX_ENTRIES = 64;
+const DEPLOY_LEDGER_BUFFER = 5;
+
+interface CachedEscrowConfig {
+  config: EscrowOnChainConfig;
+  expiresAtMs: number;
+}
+
+const escrowConfigCache = new Map<string, CachedEscrowConfig>();
+
+export function clearEscrowConfigCache(): void {
+  escrowConfigCache.clear();
+}
+
+export function resolveEscrowStartLedger(
+  env?: Pick<Env, 'ORBIT402_ESCROW_START_LEDGER'>
+): number {
+  const rawEnv = env?.ORBIT402_ESCROW_START_LEDGER?.trim();
+  if (rawEnv && /^\d+$/.test(rawEnv)) {
+    const parsed = Number.parseInt(rawEnv, 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  const deployLedger =
+    deployedTestnet.transactions?.deployContract?.ledger ??
+    deployedTestnet.transactions?.initialize?.ledger;
+  if (typeof deployLedger === 'number' && Number.isFinite(deployLedger) && deployLedger > 0) {
+    return Math.max(1, Math.trunc(deployLedger) - DEPLOY_LEDGER_BUFFER);
+  }
+  return 1;
+}
 
 export interface EscrowStatsView {
   configured: boolean;
@@ -169,17 +217,85 @@ async function simulateReadMethod(
   return { value: decoded, latestLedger: sim.latestLedger };
 }
 
+export async function queryEscrowConfig(
+  soroban: SorobanClient,
+  env: Env,
+  contractId?: string,
+  options?: { bypassCache?: boolean; ttlMs?: number; nowMs?: number }
+): Promise<EscrowOnChainConfig> {
+  const targetContractId = contractId?.trim() || getEscrowContractId(env);
+  if (!targetContractId || !isValidSorobanContract(targetContractId)) {
+    throw new Error('SOROBAN_ESCROW_CONTRACT_ID is not configured or invalid');
+  }
+
+  const rpcUrl = (env.SOROBAN_RPC_URL || STELLAR_TESTNET_DEFAULTS.SOROBAN_RPC_URL).replace(
+    /\/+$/,
+    ''
+  );
+  const cacheKey = `${rpcUrl}::${targetContractId}`;
+  const nowMs = options?.nowMs ?? Date.now();
+
+  if (!options?.bypassCache) {
+    const cached = escrowConfigCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return cached.config;
+    }
+  }
+
+  const simResult = await simulateReadMethod(soroban, env, targetContractId, 'get_config');
+  const raw = simResult.value as Record<string, unknown> | null;
+  if (!raw || typeof raw !== 'object') {
+    throw new Error(
+      `orbit402_escrow::get_config returned empty result for contract ${targetContractId}`
+    );
+  }
+
+  const admin = typeof raw.admin === 'string' ? raw.admin.trim() : '';
+  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+  const treasury = typeof raw.treasury === 'string' ? raw.treasury.trim() : '';
+
+  const isValidAddr = (a: string) => isValidStellarAccount(a) || isValidSorobanContract(a);
+  if (!isValidAddr(admin) || !isValidAddr(token) || !isValidAddr(treasury)) {
+    throw new Error(
+      `orbit402_escrow::get_config returned malformed address fields for contract ${targetContractId}`
+    );
+  }
+
+  const config: EscrowOnChainConfig = {
+    admin,
+    token,
+    treasury,
+    latestLedger: simResult.latestLedger,
+  };
+
+  if (escrowConfigCache.size >= ESCROW_CONFIG_CACHE_MAX_ENTRIES) {
+    const oldestKey = escrowConfigCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      escrowConfigCache.delete(oldestKey);
+    }
+  }
+  const ttlMs = options?.ttlMs ?? ESCROW_CONFIG_CACHE_TTL_MS;
+  escrowConfigCache.set(cacheKey, {
+    config,
+    expiresAtMs: nowMs + ttlMs,
+  });
+
+  return config;
+}
+
 export async function queryEscrowEvents(
   soroban: SorobanClient,
   contractId: string,
-  limit = 5
+  limit = 5,
+  env?: Pick<Env, 'ORBIT402_ESCROW_START_LEDGER'>
 ): Promise<{ events: DecodedSorobanEvent[]; latestLedger: number }> {
   const health = await soroban.getHealth();
   const recentStart = Math.max(health.oldestLedger + 1, health.latestLedger - 5000);
   let evResp = await soroban.getContractEvents(contractId, recentStart, limit);
   if (evResp.events.length === 0 && health.oldestLedger + 1 < recentStart) {
-    // Fallback to contract deployment ledger window if recent 5000 ledgers had no new invocations
-    const deployFallback = Math.max(health.oldestLedger + 1, 6432175);
+    // Fallback to configured or deployed contract start ledger if recent 5000 ledgers had no invocations
+    const configuredStart = resolveEscrowStartLedger(env);
+    const deployFallback = Math.max(health.oldestLedger + 1, configuredStart);
     if (deployFallback < recentStart) {
       evResp = await soroban.getContractEvents(contractId, deployFallback, limit);
     }
@@ -218,7 +334,7 @@ export async function queryEscrowStats(
 
   const [simResult, eventsResult] = await Promise.all([
     simulateReadMethod(soroban, env, contractId, 'get_stats'),
-    queryEscrowEvents(soroban, contractId, eventLimit).catch(() => ({
+    queryEscrowEvents(soroban, contractId, eventLimit, env).catch(() => ({
       events: [] as DecodedSorobanEvent[],
       latestLedger: 0,
     })),

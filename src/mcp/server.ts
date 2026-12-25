@@ -114,7 +114,7 @@ export async function handleMcpJsonRpc(
           },
           serverInfo: {
             name: 'orbit402-stellar-mcp',
-            version: '2.0.0',
+            version: '2.0.1',
           },
           instructions:
             `Orbit402 is an x402-monetized Stellar Testnet MCP server supporting multi-asset settlement (XLM & Testnet USDC SAC)` +
